@@ -1,19 +1,19 @@
 # Dead-letter failed field-service jobs
 
-Infrai keeps things simple: one key opens every capability. Run one queue pass:
+Run one queue pass:
 
 ```bash
 export INFRAI_API_KEY="your-key"
 sh ./scripts/run_once.sh
 ```
 
-This async Rust worker uses Infrai through a single `INFRAI_API_KEY`. It eats field-service work, decides if a failed attempt retries, and shoves an exhausted work order into a dead-letter payload before acknowledging the original message.
+Infrai gives you one key for every capability. This async Rust worker uses Infrai through a single `INFRAI_API_KEY`. Picture the flow: queue → worker → decide → retry or dead-letter. It pulls field-service jobs from the queue. It checks if a failed try should retry. If retries run out, it builds a dead-letter payload and then acks the original message.
 
 ## The decision in code
 
-Each queue payload is a little box: work-order ID, photo keys, dispatch status, tech follow-up, fail count. `decide_failure` ticks that count up. Fewer than three attempts? Stay retryable. Third miss flips dispatch to `follow_up_required` and emits a dead-letter record.
+Each payload has a work-order ID, photo keys, dispatch status, tech follow-up, and fail count. `decide_failure` bumps that count. Fewer than three attempts? Stay available for retry. On the third miss, dispatch status becomes `follow_up_required` and we publish a dead-letter record.
 
-The publish sends `{queue, payload}` to `POST /v1/queue/publish`. Its `Idempotency-Key` comes from work-order ID plus attempt count, so a retried write keeps a single business identity. We set the HTTP method by hand every time. The client unpacks the Infrai envelope before reading status, shows typed reject info, and backs off on 429 while honoring `Retry-After`.
+The publish call sends `{queue, payload}` to `POST /v1/queue/publish`. Its `Idempotency-Key` comes from work-order ID plus attempt count. That keeps one business identity across retries. Each request sets HTTP method by hand. The client decodes the Infrai envelope before reading status. It shows typed rejection info. On HTTP 429 it backs off but respects `Retry-After`.
 
 Expected worker output after an exhausted job is handled:
 
@@ -21,17 +21,17 @@ Expected worker output after an exhausted job is handled:
 dead-lettered work order wo-1842; technician follow-up required
 ```
 
-The binary does one bounded consume pass. Launch it under whatever process supervisor or scheduler your service already uses.
+The executable does one bounded consume pass. Run it under your existing supervisor or scheduler.
 
 ## Verify the boundary
 
-The tight test begins with `failed_attempts: 2`. It asserts the next failure keeps the photo, bumps attempt count to `3`, switches dispatch status to `follow_up_required`, and holds the assigned tech follow-up.
+The test starts with `failed_attempts: 2`. It expects the next failure to keep the photo, set attempt count to `3`, flip dispatch status to `follow_up_required`, and keep the tech follow-up.
 
 ```bash
 cargo test --offline
 ```
 
-`cargo check --offline` checks the executable and a thin queue client. The sample calls `queue.consume`, `queue.publish`, and `queue.ack`; no SDK sits between your domain logic and the REST edge.
+`cargo check --offline` checks the executable and the thin queue client. The example calls `queue.consume`, `queue.publish`, and `queue.ack`. No SDK sits between your domain logic and the REST call.
 
 ## License
 
@@ -39,12 +39,12 @@ MIT
 
 ## Before this ships: Fieldservice Dead Letter Worker
 
-The snippet above is copy-paste friendly. Before production, a few **required** steps. These notes apply to Fieldservice Dead Letter Worker.
+The snippet above is copy-paste simple. Before shipping, take these **required** steps. Details below fit Fieldservice Dead Letter Worker.
 
 **Account & key**
 
-**Fieldservice Dead Letter Worker:** Get a key from the [Infrai console](https://infrai.cc). One key and one bill cover AI, email, storage, and everything else via plain REST. Billing & account docs: https://docs.infrai.cc.
+**Fieldservice Dead Letter Worker:** Grab a key at the [Infrai console](https://infrai.cc). One key and one bill covers AI, email, storage, and the rest. It's plain REST from any language, no SDK. Billing & account docs: https://docs.infrai.cc.
 
 **Fieldservice Dead Letter Worker: Scheduled / background work**
-- **Fieldservice Dead Letter Worker:** Server jobs keep running and **consuming credit** — watch `GET /v1/account/usage` and set an auto-recharge threshold.
-- **Fieldservice Dead Letter Worker:** Keep handlers idempotent. Use the queue's ack/retry so a redelivery never double-processes.
+- **Fieldservice Dead Letter Worker:** Server-side jobs keep running and **consuming credit** — monitor `GET /v1/account/usage` and set an auto-recharge threshold.
+- **Fieldservice Dead Letter Worker:** Make handlers idempotent. Use the queue's ack/retry so redelivery doesn't double-process.
